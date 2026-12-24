@@ -1,9 +1,10 @@
 #![windows_subsystem = "windows"]
-//! VorzTokens: panel flotante con los límites de uso de Claude y ChatGPT.
+//! VorzTokens: panel flotante con los límites de uso de Claude, ChatGPT, Gemini y otras IA.
 //!
 //! Sin argumentos lo abre (o lo saca, si estaba escondido). Otros programas pueden manejarlo con
 //! los argumentos de `main` y con lo que publica en `ajustes.json`; está explicado en el README.
 
+mod ajustes;
 mod menu;
 mod panel;
 mod sistema;

@@ -55,7 +55,7 @@ fn crear_acceso(exe: &std::path::Path) -> windows::core::Result<()> {
         let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         let e = HSTRING::from(exe.as_os_str());
         sl.SetPath(&e)?;
-        sl.SetDescription(w!("Tus límites de uso de Claude y ChatGPT"))?;
+        sl.SetDescription(w!("Tus límites de uso de Claude, ChatGPT, Gemini y otras IA"))?;
         sl.SetIconLocation(&e, 0)?;
         let pf: IPersistFile = sl.cast()?;
         pf.Save(&HSTRING::from(acceso().as_os_str()), true)
@@ -199,6 +199,36 @@ fn datos_icono(h: HWND) -> NOTIFYICONDATAW {
         }
     }
     d
+}
+
+/// La trae delante. El panel no coge nunca el foco, así que sus ventanas nacerían detrás.
+pub fn delante(titulo: &str) {
+    unsafe {
+        let Ok(h) = FindWindowW(PCWSTR::null(), &HSTRING::from(titulo)) else { return };
+        for z in [HWND_TOPMOST, HWND_NOTOPMOST] {
+            let _ = SetWindowPos(h, Some(z), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        }
+        let _ = SetForegroundWindow(h);
+    }
+}
+
+/// Marco oscuro e icono propio para una ventana con título.
+pub fn vestir(titulo: &str) -> bool {
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+    unsafe {
+        let Ok(h) = FindWindowW(PCWSTR::null(), &HSTRING::from(titulo)) else { return false };
+        let si = 1i32;
+        let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &si as *const i32 as *const _, 4);
+        if let Ok(m) = GetModuleHandleW(None) {
+            for (tipo, lado) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+                let l = GetSystemMetrics(lado);
+                if let Ok(i) = LoadImageW(Some(m.into()), PCWSTR(1 as *const u16), IMAGE_ICON, l, l, LR_SHARED) {
+                    SendMessageW(h, WM_SETICON, Some(WPARAM(tipo as usize)), Some(LPARAM(i.0 as isize)));
+                }
+            }
+        }
+        true
+    }
 }
 
 unsafe extern "system" fn atender(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {

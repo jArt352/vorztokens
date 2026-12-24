@@ -1,7 +1,8 @@
 //! De dónde salen los datos.
 //!
 //! Los límites los dan los programas oficiales de cada servicio, con la sesión que ya tengan
-//! iniciada: `claude -p /usage` y `codex app-server`. Ninguna de las dos consultas gasta uso.
+//! iniciada: `claude -p /usage`, `codex app-server`, `agy -p /usage` (Gemini) y `opencode stats`.
+//! Ninguna de estas consultas gasta uso.
 //! Aquí no se leen claves ni contraseñas.
 //!
 //! Los tokens de hoy se suman de los registros que esos programas guardan en este equipo.
@@ -20,14 +21,32 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const SIN_CONSOLA: u32 = 0x0800_0000;
-/// Cada cuánto se preguntan los límites mientras el panel está a la vista.
-const CADA: i64 = 5 * 60;
 const TOKENS_CADA: Duration = Duration::from_secs(60);
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Cual {
     Claude,
     ChatGpt,
+    Gemini,
+    OpenCode,
+}
+
+pub const TODOS: [Cual; 4] = [Cual::Claude, Cual::ChatGpt, Cual::Gemini, Cual::OpenCode];
+
+impl Cual {
+    /// Cada cuánto se le pregunta, en segundos, mientras está a la vista. Los programas de Gemini
+    /// y OpenCode tardan más en arrancar, y sus datos cambian más despacio.
+    pub fn cada(self) -> i64 {
+        match self {
+            Cual::Claude | Cual::ChatGpt => 5 * 60,
+            Cual::Gemini | Cual::OpenCode => 15 * 60,
+        }
+    }
+
+    pub fn instalado(self) -> bool {
+        programa(self).is_some()
+    }
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -66,6 +85,9 @@ pub struct Servicio {
     pub fallo: Fallo,
     #[serde(skip)]
     pub tokens: Option<u64>,
+    /// Lo gastado hoy, en dólares, si el programa lo dice.
+    #[serde(skip)]
+    pub coste: Option<f64>,
     #[serde(skip)]
     pub preguntando: bool,
 }
@@ -75,6 +97,8 @@ pub struct Servicio {
 pub struct Uso {
     pub claude: Servicio,
     pub chatgpt: Servicio,
+    pub gemini: Servicio,
+    pub opencode: Servicio,
 }
 
 impl Uso {
@@ -82,6 +106,8 @@ impl Uso {
         match c {
             Cual::Claude => &self.claude,
             Cual::ChatGpt => &self.chatgpt,
+            Cual::Gemini => &self.gemini,
+            Cual::OpenCode => &self.opencode,
         }
     }
 
@@ -89,6 +115,8 @@ impl Uso {
         match c {
             Cual::Claude => &mut self.claude,
             Cual::ChatGpt => &mut self.chatgpt,
+            Cual::Gemini => &mut self.gemini,
+            Cual::OpenCode => &mut self.opencode,
         }
     }
 }
@@ -214,6 +242,11 @@ fn programa(c: Cual) -> Option<PathBuf> {
                 .or_else(|| en_path("codex.exe"))
                 .or_else(|| npm("codex.cmd"))
         }
+        Cual::Gemini => Some(var("LOCALAPPDATA").join(r"agy\bin\agy.exe")).filter(|p| p.is_file()).or_else(|| en_path("agy.exe")),
+        Cual::OpenCode => npm(r"node_modules\opencode-ai\node_modules\opencode-windows-x64\bin\opencode.exe")
+            .or_else(|| Some(var("USERPROFILE").join(r".opencode\bin\opencode.exe")).filter(|p| p.is_file()))
+            .or_else(|| en_path("opencode.exe"))
+            .or_else(|| npm("opencode.cmd")),
     }
 }
 
@@ -247,21 +280,18 @@ impl Drop for Vigilado {
     }
 }
 
-fn preguntar(c: Cual) -> Result<(Vec<Limite>, String), Fallo> {
-    let exe = programa(c).ok_or(Fallo::NoInstalado)?;
-    match c {
-        Cual::Claude => preguntar_claude(&exe),
-        Cual::ChatGpt => preguntar_chatgpt(&exe),
-    }
+#[derive(Default, Debug)]
+struct Respuesta {
+    limites: Vec<Limite>,
+    plan: String,
+    tokens: Option<u64>,
+    coste: Option<f64>,
 }
 
-fn preguntar_claude(exe: &Path) -> Result<(Vec<Limite>, String), Fallo> {
-    let mut h = Command::new(exe)
-        // Sin sus complementos ni guardar la conversación: solo la orden que enseña el uso.
-        .args(["-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""])
+/// Lo que escribe un programa, sin ventana y con un tope de tiempo.
+fn salida(orden: &mut Command, max: u64) -> Result<String, Fallo> {
+    let mut h = orden
         .current_dir(datos())
-        .env_remove("ANTHROPIC_API_KEY") // con clave de API no habría límites del plan que enseñar
-        .env_remove("CLAUDECODE")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -269,17 +299,101 @@ fn preguntar_claude(exe: &Path) -> Result<(Vec<Limite>, String), Fallo> {
         .spawn()
         .map_err(|_| Fallo::NoResponde)?;
     let sale = h.stdout.take();
-    let _v = Vigilado::nuevo(h, Duration::from_secs(45));
-    let mut t = String::new();
-    let _ = sale.ok_or(Fallo::NoResponde)?.read_to_string(&mut t);
+    let _v = Vigilado::nuevo(h, Duration::from_secs(max));
+    let mut b = vec![];
+    let _ = sale.ok_or(Fallo::NoResponde)?.read_to_end(&mut b);
+    Ok(String::from_utf8_lossy(&b).into_owned())
+}
+
+/// Por qué no ha dado límites, según lo que ha contestado.
+fn motivo(texto: &str) -> Fallo {
+    let b = texto.to_lowercase();
+    if ["login", "log in", "logged", "sign in", "signed", "authenticat"].iter().any(|x| b.contains(x)) { Fallo::SinSesion } else { Fallo::NoResponde }
+}
+
+fn preguntar(c: Cual) -> Result<Respuesta, Fallo> {
+    let exe = programa(c).ok_or(Fallo::NoInstalado)?;
+    match c {
+        Cual::Claude => preguntar_claude(&exe),
+        Cual::ChatGpt => preguntar_chatgpt(&exe),
+        Cual::Gemini => preguntar_gemini(&exe),
+        Cual::OpenCode => preguntar_opencode(&exe),
+    }
+}
+
+fn preguntar_claude(exe: &Path) -> Result<Respuesta, Fallo> {
+    // Sin sus complementos ni guardar la conversación: solo la orden que enseña el uso.
+    let t = salida(
+        Command::new(exe)
+            .args(["-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""])
+            .env_remove("ANTHROPIC_API_KEY") // con clave de API no habría límites del plan que enseñar
+            .env_remove("CLAUDECODE"),
+        45,
+    )?;
     let v: Value = serde_json::from_str(t.trim()).map_err(|_| Fallo::NoResponde)?;
     let texto = v["result"].as_str().unwrap_or("");
-    let l = leer_claude(texto, ahora());
-    if !l.is_empty() {
-        return Ok((l, String::new()));
+    let limites = leer_claude(texto, ahora());
+    if limites.is_empty() { Err(motivo(texto)) } else { Ok(Respuesta { limites, ..Default::default() }) }
+}
+
+/// Gemini se consulta con Antigravity, el programa de Google que lleva los límites de sus planes.
+fn preguntar_gemini(exe: &Path) -> Result<Respuesta, Fallo> {
+    let t = salida(Command::new(exe).args(["-p", "/usage", "--output-format", "json"]).env_remove("GEMINI_API_KEY").env("AGY_CLI_DISABLE_AUTO_UPDATE", "true"), 60)?;
+    let limites = serde_json::from_str::<Value>(t.trim()).map(|v| leer_gemini(&v["command"]["data"])).unwrap_or_default();
+    if limites.is_empty() { Err(motivo(&t)) } else { Ok(Respuesta { limites, ..Default::default() }) }
+}
+
+/// Grupos de modelos que comparten límite, cada uno con lo que le queda (de 0 a 1).
+fn leer_gemini(d: &Value) -> Vec<Limite> {
+    let mut v = vec![];
+    for g in d["groups"].as_array().into_iter().flatten() {
+        let grupo = g["name"].as_str().unwrap_or("").trim_end_matches(" Models").trim();
+        for b in g["buckets"].as_array().into_iter().flatten() {
+            let renueva = b["reset_time"].as_str().and_then(iso);
+            // Los ceros a veces no se escriben: sin cifra pero con fecha, no queda nada.
+            let Some(queda) = b["remaining_fraction"].as_f64().or(renueva.map(|_| 0.0)) else { continue };
+            let que = format!("{} {}", b["window"].as_str().unwrap_or(""), b["name"].as_str().unwrap_or("")).to_lowercase();
+            let (nombre, corto) = if que.contains("week") {
+                ("Semana", "Sem")
+            } else if que.contains("hour") || que.contains("5h") {
+                ("5 horas", "5 h")
+            } else if que.contains("day") || que.contains("daily") {
+                ("Día", "Día")
+            } else {
+                ("Límite", "Lím")
+            };
+            // El grupo solo se nombra si no es el de Gemini (con Antigravity hay también otros).
+            let (nombre, corto) = if grupo.is_empty() || grupo.starts_with("Gemini") {
+                (nombre.to_string(), corto.to_string())
+            } else {
+                (format!("{nombre} · {grupo}"), grupo.split_whitespace().next().unwrap_or(corto).to_string())
+            };
+            v.push(Limite { nombre, corto, usado: ((1.0 - queda) * 100.0).clamp(0.0, 100.0) as f32, renueva });
+        }
     }
-    let b = texto.to_lowercase();
-    Err(if b.contains("login") || b.contains("log in") { Fallo::SinSesion } else { Fallo::NoResponde })
+    v
+}
+
+/// OpenCode no tiene límite propio (depende de la IA que use): da los tokens y el gasto de hoy.
+fn preguntar_opencode(exe: &Path) -> Result<Respuesta, Fallo> {
+    leer_opencode(&salida(Command::new(exe).args(["stats", "--days", "0"]), 45)?).ok_or(Fallo::NoResponde)
+}
+
+/// `│Input            8.9M │`
+fn leer_opencode(texto: &str) -> Option<Respuesta> {
+    let dato = |k: &str| {
+        let l = texto.lines().find_map(|l| l.trim().trim_matches('│').trim().strip_prefix(k))?;
+        let l = l.trim().trim_start_matches('$').replace(',', "");
+        let (n, por) = match l.chars().last()? {
+            'K' => (&l[..l.len() - 1], 1e3),
+            'M' => (&l[..l.len() - 1], 1e6),
+            'B' => (&l[..l.len() - 1], 1e9),
+            _ => (l.as_str(), 1.0),
+        };
+        Some(n.parse::<f64>().ok()? * por)
+    };
+    let tokens = dato("Input")? + dato("Output")? + dato("Cache Write").unwrap_or(0.0);
+    Some(Respuesta { tokens: Some(tokens.round() as u64), coste: dato("Total Cost"), ..Default::default() })
 }
 
 /// `Current week (all models): 7% used · day 1 of 7 · resets Dec 29, 9pm (Europe/Madrid)`
@@ -301,7 +415,7 @@ fn leer_claude(texto: &str, t: i64) -> Vec<Limite> {
         .collect()
 }
 
-fn preguntar_chatgpt(exe: &Path) -> Result<(Vec<Limite>, String), Fallo> {
+fn preguntar_chatgpt(exe: &Path) -> Result<Respuesta, Fallo> {
     let mut h = Command::new(exe)
         .arg("app-server")
         .current_dir(datos())
@@ -330,7 +444,7 @@ fn preguntar_chatgpt(exe: &Path) -> Result<(Vec<Limite>, String), Fallo> {
                     let e = v["error"]["message"].as_str().unwrap_or("").to_lowercase();
                     return Err(if e.contains("auth") || e.contains("log") { Fallo::SinSesion } else { Fallo::NoResponde });
                 }
-                return Ok((l, r["planType"].as_str().unwrap_or("").to_string()));
+                return Ok(Respuesta { limites: l, plan: r["planType"].as_str().unwrap_or("").to_string(), ..Default::default() });
             }
             _ => {}
         }
@@ -425,6 +539,8 @@ impl Cuenta {
         let carpeta = match c {
             Cual::Claude => de("CLAUDE_CONFIG_DIR", ".claude").join("projects"),
             Cual::ChatGpt => de("CODEX_HOME", ".codex").join("sessions"),
+            Cual::Gemini => casa.join(r".gemini\tmp"),
+            Cual::OpenCode => return 0, // los da él mismo
         };
         let mut v = vec![];
         registros(&carpeta, hoy, &mut v);
@@ -459,7 +575,11 @@ impl Cuenta {
     }
 
     fn linea(&mut self, l: &[u8], p: &Path, c: Cual) {
-        let clave: &[u8] = if c == Cual::Claude { b"\"usage\"" } else { b"\"token_count\"" };
+        let clave: &[u8] = match c {
+            Cual::Claude => b"\"usage\"",
+            Cual::ChatGpt => b"\"token_count\"",
+            _ => b"\"tokens\"",
+        };
         if !l.windows(clave.len()).any(|w| w == clave) {
             return;
         }
@@ -467,10 +587,15 @@ impl Cuenta {
         let Some(t) = v["timestamp"].as_str().and_then(iso) else { return };
         let n = |v: &Value, k: &str| v[k].as_u64().unwrap_or(0);
         match c {
-            Cual::Claude => {
-                let u = &v["message"]["usage"];
-                let Some(id) = v["message"]["id"].as_str().filter(|_| u.is_object() && t >= self.desde) else { return };
-                let total = n(u, "input_tokens") + n(u, "cache_creation_input_tokens") + n(u, "output_tokens");
+            Cual::OpenCode => {}
+            Cual::Claude | Cual::Gemini => {
+                let (m, u) = if c == Cual::Claude { (&v["message"], &v["message"]["usage"]) } else { (&v, &v["tokens"]) };
+                let Some(id) = m["id"].as_str().filter(|_| u.is_object() && t >= self.desde) else { return };
+                let total = if c == Cual::Claude {
+                    n(u, "input_tokens") + n(u, "cache_creation_input_tokens") + n(u, "output_tokens")
+                } else {
+                    n(u, "input").saturating_sub(n(u, "cached")) + n(u, "output") + n(u, "thoughts")
+                };
                 let antes = self.vistos.entry(id.to_string()).or_default();
                 self.suma += total.saturating_sub(*antes);
                 *antes = total.max(*antes);
@@ -502,7 +627,7 @@ impl Cuenta {
 
 pub struct Lector {
     uso: Arc<Mutex<Uso>>,
-    avisos: Vec<Sender<Aviso>>,
+    avisos: Vec<(Cual, Sender<Aviso>)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -523,20 +648,20 @@ impl Lector {
         }
         let uso: Uso = std::fs::read_to_string(archivo()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let uso = Arc::new(Mutex::new(uso));
-        let avisos = [Cual::Claude, Cual::ChatGpt]
-            .map(|c| {
+        let mut avisos = vec![];
+        for c in TODOS {
+            let (tx, rx) = channel();
+            let (u, a) = (uso.clone(), avisar.clone());
+            std::thread::spawn(move || limites(c, u, rx, a));
+            avisos.push((c, tx));
+            if c != Cual::OpenCode {
+                // Los tokens, por separado: sumar los de un día largo lleva su tiempo.
                 let (tx, rx) = channel();
-                // Los límites y los tokens, por separado: sumar los de un día largo lleva su tiempo.
-                let (tx2, rx2) = channel();
                 let (u, a) = (uso.clone(), avisar.clone());
-                std::thread::spawn(move || limites(c, u, rx, a));
-                let (u, a) = (uso.clone(), avisar.clone());
-                std::thread::spawn(move || tokens(c, u, rx2, a));
-                [tx, tx2]
-            })
-            .into_iter()
-            .flatten()
-            .collect();
+                std::thread::spawn(move || tokens(c, u, rx, a));
+                avisos.push((c, tx));
+            }
+        }
         Lector { uso, avisos }
     }
 
@@ -544,18 +669,17 @@ impl Lector {
         self.uso.lock().unwrap().clone()
     }
 
-    fn avisa(&self, a: Aviso) {
-        for t in &self.avisos {
-            let _ = t.send(a);
+    /// Los que están a la vista: a los demás no se les pregunta nada.
+    pub fn visibles(&self, v: &[Cual]) {
+        for (c, t) in &self.avisos {
+            let _ = t.send(Aviso::Visible(v.contains(c)));
         }
     }
 
-    pub fn visible(&self, si: bool) {
-        self.avisa(Aviso::Visible(si));
-    }
-
     pub fn actualizar(&self) {
-        self.avisa(Aviso::Ya);
+        for (_, t) in &self.avisos {
+            let _ = t.send(Aviso::Ya);
+        }
     }
 }
 
@@ -587,7 +711,7 @@ fn limites(c: Cual, uso: Arc<Mutex<Uso>>, rx: Receiver<Aviso>, avisar: impl Fn()
     let mut seguidos = 0;
     loop {
         // Si no responde se insiste antes, pero cada vez menos.
-        let cada = if seguidos == 0 { CADA } else { (30 << seguidos.min(4)).min(CADA) };
+        let cada = if seguidos == 0 { c.cada() } else { (8 << seguidos.min(6)).min(c.cada()) };
         let falta = (ultima + cada - ahora()).clamp(0, cada);
         let Some(ya) = esperar(&rx, &mut visible, Duration::from_secs(falta as u64)) else { return };
         if !visible || (!ya && ahora() < ultima + cada) {
@@ -609,7 +733,7 @@ fn limites(c: Cual, uso: Arc<Mutex<Uso>>, rx: Receiver<Aviso>, avisar: impl Fn()
             }
             if let Some((t, l, plan)) = k.limites {
                 visto = t;
-                r = Ok((l, plan));
+                r = Ok(Respuesta { limites: l, plan, ..Default::default() });
             }
         }
         seguidos = if r.is_ok() { 0 } else { seguidos + 1 };
@@ -617,7 +741,11 @@ fn limites(c: Cual, uso: Arc<Mutex<Uso>>, rx: Receiver<Aviso>, avisar: impl Fn()
         let s = u.de_mut(c);
         s.preguntando = false;
         match r {
-            Ok((l, plan)) => (s.limites, s.plan, s.visto, s.fallo) = (l, plan, visto, Fallo::Ninguno),
+            Ok(r) => {
+                (s.limites, s.plan, s.visto, s.fallo) = (r.limites, r.plan, visto, Fallo::Ninguno);
+                s.coste = r.coste;
+                s.tokens = r.tokens.or(s.tokens);
+            }
             Err(f) => s.fallo = f,
         }
         if let Ok(t) = serde_json::to_string_pretty(&*u) {
@@ -651,6 +779,8 @@ fn inventado() -> Uso {
     Uso {
         claude: Servicio { limites: vec![l("5 horas", "5 h", 42.0, 7500), l("Semana", "Sem", 78.0, 260_000)], visto: t, tokens: Some(1_240_000), ..Default::default() },
         chatgpt: Servicio { limites: vec![l("5 horas", "5 h", 93.0, 2700), l("Semana", "Sem", 31.0, 400_000)], plan: "plus".into(), visto: t, tokens: Some(86_300), ..Default::default() },
+        gemini: Servicio { limites: vec![l("Semana", "Sem", 18.0, 500_000)], visto: t, tokens: Some(0), ..Default::default() },
+        opencode: Servicio { visto: t, tokens: Some(312_000), coste: Some(0.42), ..Default::default() },
     }
 }
 
@@ -700,6 +830,30 @@ mod pruebas {
     }
 
     #[test]
+    fn lee_el_uso_de_gemini() {
+        let v: Value = serde_json::from_str(
+            r#"{"groups":[{"name":"Gemini Models","buckets":[{"name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.75,"reset_time":"2026-12-31T12:52:56Z"},
+            {"name":"Five Hour Limit","window":"5h","reset_time":"2026-12-24T12:00:00Z"}]},{"name":"Claude and GPT Models","buckets":[{"window":"weekly","remaining_fraction":1}, {"window":"weekly"}]}]}"#,
+        )
+        .unwrap();
+        let l = leer_gemini(&v);
+        assert_eq!(
+            l.iter().map(|l| (l.nombre.as_str(), l.corto.as_str(), l.usado)).collect::<Vec<_>>(),
+            [("Semana", "Sem", 25.0), ("5 horas", "5 h", 100.0), ("Semana · Claude and GPT", "Claude", 0.0)]
+        );
+        assert_eq!(l[0].renueva, iso("2026-12-31T12:52:56Z"));
+        assert!(leer_gemini(&Value::Null).is_empty());
+        assert_eq!((motivo("Please sign in first"), motivo("boom")), (Fallo::SinSesion, Fallo::NoResponde));
+    }
+
+    #[test]
+    fn lee_el_uso_de_opencode() {
+        let r = leer_opencode("│Sessions      42 │\n│Total Cost      $1,234.50 │\n│Input      8.9M │\n│Output     299.6K │\n│Cache Read  166.7M │\n│Cache Write   7 │\n").unwrap();
+        assert_eq!((r.tokens, r.coste), (Some(9_199_607), Some(1234.5)));
+        assert!(leer_opencode("error").is_none());
+    }
+
+    #[test]
     fn cuenta_cada_respuesta_una_vez() {
         let mut c = Cuenta { desde: iso("2026-12-23T05:00:00").unwrap(), ..Default::default() };
         let p = Path::new("a");
@@ -714,6 +868,11 @@ mod pruebas {
             c.linea(x.as_bytes(), p, Cual::ChatGpt);
         }
         assert_eq!(c.suma, 40);
+        let mut c = Cuenta { desde: c.desde, ..Default::default() };
+        for h in ["04:00", "06:00", "06:00"] {
+            c.linea(format!(r#"{{"id":"g{h}","timestamp":"2026-12-23T{h}:00.0Z","type":"gemini","tokens":{{"input":100,"output":5,"cached":60,"thoughts":3,"total":108}}}}"#).as_bytes(), p, Cual::Gemini);
+        }
+        assert_eq!(c.suma, 48);
     }
 
     #[test]
@@ -737,7 +896,7 @@ mod pruebas {
     #[test]
     #[ignore]
     fn en_este_equipo() {
-        for c in [Cual::Claude, Cual::ChatGpt] {
+        for c in TODOS {
             let t = Instant::now();
             println!("{c:?} {:?} en {:.1?}", preguntar(c), t.elapsed());
             let mut k = Cuenta::default();

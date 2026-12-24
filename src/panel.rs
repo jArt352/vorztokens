@@ -1,6 +1,7 @@
 //! El panel: se arrastra desde cualquier sitio, se agranda desde los bordes y se pega a los de
 //! la pantalla. Según el tamaño, cambia de formato.
 
+use crate::ajustes::Ajustes;
 use crate::menu::{self, Nodo};
 use crate::sistema::{self, Icono};
 use crate::uso::{self, Cual, Fallo, Lector, Limite, Servicio, Uso};
@@ -25,19 +26,41 @@ const IMAN: f32 = 16.0;
 const MIN: Vec2 = vec2(240.0, 76.0);
 const MAX: Vec2 = vec2(900.0, 700.0);
 const NORMAL: Vec2 = vec2(320.0, 360.0);
-const COMPACTO: Vec2 = vec2(400.0, 84.0);
+/// En pequeño: el ancho según cuántas IA se enseñen, y el alto.
+const COMPACTO: ([f32; 4], f32) = ([240.0, 400.0, 540.0, 700.0], 84.0);
+/// Por debajo de este alto, formato compacto.
+const BAJO: f32 = 150.0;
 const FUERTE: &str = "fuerte";
+
+// Medidas del formato normal.
+const CABECERA: f32 = 50.0;
+const PIE: f32 = 12.0;
+const TITULO_IA: f32 = 28.0;
+const SIN_LIMITES: f32 = 36.0;
+const ENTRE: f32 = 14.0;
+const HUECO: f32 = 32.0;
+/// Lo que puede ocupar cada límite: de lo más junto a lo más amplio.
+const PASO: (f32, f32) = (24.0, 58.0);
 
 const NARANJA: Color32 = Color32::from_rgb(222, 128, 98);
 const VERDE: Color32 = Color32::from_rgb(76, 190, 156);
-const AMBAR: Color32 = Color32::from_rgb(246, 196, 92);
+const AZUL: Color32 = Color32::from_rgb(104, 152, 246);
+const PLATA: Color32 = Color32::from_rgb(176, 184, 204);
+pub const AMBAR: Color32 = Color32::from_rgb(246, 196, 92);
 const ROJO: Color32 = Color32::from_rgb(244, 104, 104);
 
 // ---------------------------------------------------------------- lo que se recuerda
 
+/// Una IA y si se enseña. El orden de la lista es el del panel.
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Puesto {
+    pub cual: Cual,
+    pub ver: bool,
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
-struct Preferencias {
+pub struct Preferencias {
     /// Está activado: se abre al iniciar sesión.
     activo: bool,
     /// Dónde está este programa, para que otros (la Barra) puedan abrirlo.
@@ -51,10 +74,22 @@ struct Preferencias {
     alto: i32,
     /// A qué borde está pegado: -1 izquierda/arriba, 1 derecha/abajo, 0 a ninguno.
     ancla: (i32, i32),
-    encima: bool,
-    fijo: bool,
-    claude: bool,
-    chatgpt: bool,
+    /// Lo que ocupa cada límite, según el alto que se le dio a mano. Con eso, el panel crece o
+    /// encoge solo al cambiar lo que se enseña.
+    paso: Option<f32>,
+    pub encima: bool,
+    pub fijo: bool,
+    pub servicios: Vec<Puesto>,
+    pub ver_tokens: bool,
+    pub ver_renueva: bool,
+    pub ver_plan: bool,
+    /// Se enseña lo que queda en vez de lo gastado.
+    pub libre: bool,
+    /// De la 0.1, que solo tenía estos dos.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    claude: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chatgpt: Option<bool>,
 }
 
 impl Default for Preferencias {
@@ -68,10 +103,48 @@ impl Default for Preferencias {
             ancho: 0,
             alto: 0,
             ancla: (1, -1),
+            paso: None,
             encima: true,
             fijo: false,
-            claude: true,
-            chatgpt: true,
+            servicios: vec![],
+            ver_tokens: true,
+            ver_renueva: true,
+            ver_plan: true,
+            libre: false,
+            claude: None,
+            chatgpt: None,
+        }
+    }
+}
+
+impl Preferencias {
+    /// Pone en la lista las IA que falten: la primera vez, a la vista las que haya en el equipo.
+    /// OpenCode no, porque no tiene límites que vigilar: se añade desde los ajustes.
+    fn completar(&mut self, instalada: impl Fn(Cual) -> bool) {
+        let nueva = self.servicios.is_empty();
+        let antes = [(Cual::Claude, self.claude.take()), (Cual::ChatGpt, self.chatgpt.take())];
+        for cual in uso::TODOS {
+            if !self.servicios.iter().any(|p| p.cual == cual) {
+                let dicho = antes.iter().find(|a| a.0 == cual).and_then(|a| a.1);
+                self.servicios.push(Puesto { cual, ver: nueva && dicho.unwrap_or_else(|| cual != Cual::OpenCode && instalada(cual)) });
+            }
+        }
+        if self.a_la_vista().is_empty() {
+            for p in &mut self.servicios {
+                p.ver = matches!(p.cual, Cual::Claude | Cual::ChatGpt);
+            }
+        }
+    }
+
+    pub fn a_la_vista(&self) -> Vec<Cual> {
+        self.servicios.iter().filter(|p| p.ver).map(|p| p.cual).collect()
+    }
+
+    /// La enseña o la quita; siempre queda una.
+    pub fn alternar(&mut self, c: Cual) {
+        let sola = self.a_la_vista() == [c];
+        if let Some(p) = self.servicios.iter_mut().find(|p| p.cual == c && !sola) {
+            p.ver = !p.ver;
         }
     }
 }
@@ -167,11 +240,12 @@ pub fn desactivar() {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Elegido {
     Actualizar,
-    Claude,
-    ChatGpt,
+    Servicio(Cual),
+    Ajustes,
     Encima,
     Fijo,
-    Tamano(f32, f32),
+    Compacto,
+    Normal,
     /// Que se abra al iniciar sesión, o que no.
     Arranque,
     /// Esconderlo o enseñarlo.
@@ -188,6 +262,16 @@ struct Caja {
     y0: f32,
     x1: f32,
     y1: f32,
+}
+
+pub fn centro(ancho: f32, alto: f32, ppp: f32) -> Pos2 {
+    let a = area();
+    pos2((a.x0 + a.x1) / 2.0 / ppp - ancho / 2.0, ((a.y0 + a.y1) / 2.0 / ppp - alto / 2.0).max(a.y0 / ppp))
+}
+
+pub fn alto_libre(ppp: f32) -> f32 {
+    let a = area();
+    (a.y1 - a.y0) / ppp
 }
 
 fn area() -> Caja {
@@ -345,28 +429,47 @@ fn mayuscula(s: &str) -> String {
     c.next().map_or(String::new(), |a| a.to_uppercase().collect::<String>() + c.as_str())
 }
 
-fn que_pasa(c: Cual, s: &Servicio) -> &'static str {
+fn que_pasa(c: Cual, s: &Servicio) -> String {
     match (c, s.fallo) {
         (Cual::Claude, Fallo::NoInstalado) => "Hace falta Claude Code en este PC.",
         (Cual::ChatGpt, Fallo::NoInstalado) => "Hace falta la app de ChatGPT con Codex.",
+        (Cual::Gemini, Fallo::NoInstalado) => "Hace falta Antigravity CLI, de Google.",
+        (Cual::OpenCode, Fallo::NoInstalado) => "Hace falta OpenCode en este PC.",
         (Cual::Claude, Fallo::SinSesion) => "Inicia sesión en Claude Code: abre una consola y escribe claude.",
         (Cual::ChatGpt, Fallo::SinSesion) => "Inicia sesión en la app de ChatGPT.",
-        (_, Fallo::NoResponde) => "No responde. Se volverá a intentar.",
+        (Cual::Gemini, Fallo::SinSesion) => "Inicia sesión en Antigravity: abre una consola y escribe agy.",
+        (_, Fallo::SinSesion | Fallo::NoResponde) => "No responde. Se volverá a intentar.",
+        (Cual::OpenCode, Fallo::Ninguno) if s.tokens.is_some() => {
+            return match s.coste {
+                Some(d) if d >= 0.005 => format!("{} gastados hoy", dolares(d)),
+                _ => "Sin gasto hoy. No tiene límite propio.".into(),
+            }
+        }
         _ => "Consultando…",
     }
+    .into()
 }
 
-fn nombre(c: Cual) -> &'static str {
+/// «0,42 $»
+fn dolares(d: f64) -> String {
+    format!("{d:.2} $").replace('.', ",")
+}
+
+pub fn nombre(c: Cual) -> &'static str {
     match c {
         Cual::Claude => "Claude",
         Cual::ChatGpt => "ChatGPT",
+        Cual::Gemini => "Gemini",
+        Cual::OpenCode => "OpenCode",
     }
 }
 
-fn color(c: Cual) -> Color32 {
+pub fn color(c: Cual) -> Color32 {
     match c {
         Cual::Claude => NARANJA,
         Cual::ChatGpt => VERDE,
+        Cual::Gemini => AZUL,
+        Cual::OpenCode => PLATA,
     }
 }
 
@@ -381,9 +484,29 @@ fn tonos(c: Cual, usado: f32) -> (Color32, Color32) {
     }
 }
 
+// ---------------------------------------------------------------- reparto
+
+/// Cuántas IA caben al lado en ese ancho.
+fn columnas(ancho: f32, n: usize) -> usize {
+    (((ancho + HUECO) / (200.0 + HUECO)) as usize).clamp(1, n.max(1))
+}
+
+/// (alto que no cambia, filas de límites) de unas IA con esos límites cada una, en columnas.
+fn reparto(limites: &[usize], columnas: usize) -> (f32, f32) {
+    let filas = limites.chunks(columnas).map(|g| g.iter().copied().max().unwrap_or(0));
+    let n = filas.clone().count() as f32;
+    let vacias = filas.clone().filter(|f| *f == 0).count() as f32;
+    (n * TITULO_IA + (n - 1.0) * ENTRE + vacias * SIN_LIMITES, filas.sum::<usize>() as f32)
+}
+
+/// Lo que ocupa cada límite cuando sobra sitio: con la línea de cuándo se renueva, o sin ella.
+fn paso_comodo(renueva: bool) -> f32 {
+    if renueva { PASO.1 } else { 38.0 }
+}
+
 // ---------------------------------------------------------------- dibujo
 
-fn fuerte(t: f32) -> FontId {
+pub fn fuerte(t: f32) -> FontId {
     FontId::new(t, FontFamily::Name(FUERTE.into()))
 }
 
@@ -412,7 +535,7 @@ fn poner_letras(ctx: &Context) {
 }
 
 /// Texto en una línea, con «…» si no cabe.
-fn recortado(p: &Painter, t: &str, f: FontId, c: Color32, ancho: f32) -> Arc<Galley> {
+pub fn recortado(p: &Painter, t: &str, f: FontId, c: Color32, ancho: f32) -> Arc<Galley> {
     let mut j = egui::text::LayoutJob::simple_singleline(t.to_string(), f, c);
     j.wrap = egui::text::TextWrapping::truncate_at_width(ancho.max(10.0));
     p.layout_job(j)
@@ -477,14 +600,17 @@ struct Panel {
     puesta: Option<Caja>,
     area: Option<Caja>,
     gesto: Option<Gesto>,
+    /// Alto fijo y filas de límites de lo que se enseña ahora.
+    forma: (f32, f32),
     menu: Option<menu::Abierto>,
+    ajustes: Option<Ajustes>,
     revisado: Instant,
     /// La barra o el icono han pedido enseñarlo o esconderlo.
     pedido: Arc<AtomicBool>,
     menu_pedido: Arc<AtomicBool>,
     completa: bool,
-    /// Lo que sabe el lector: si está escondido no pregunta nada.
-    avisado: bool,
+    /// Lo que sabe el lector que está a la vista: por lo demás no pregunta.
+    avisado: Vec<Cual>,
     /// 0: escondido; 1: a la vista.
     alfa: f32,
     oculta: bool,
@@ -508,6 +634,7 @@ pub fn abrir_ventana(demo: bool, ver: bool) -> eframe::Result {
     if demo {
         pref = Preferencias { activo: pref.activo, ..Default::default() };
     }
+    pref.completar(|c| demo || c.instalado());
     pref.visible |= ver;
     let opciones = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -560,12 +687,14 @@ pub fn abrir_ventana(demo: bool, ver: bool) -> eframe::Result {
                 puesta: None,
                 area: None,
                 gesto: None,
+                forma: (0.0, 0.0),
                 menu: None,
+                ajustes: None,
                 revisado: Instant::now(),
                 pedido,
                 menu_pedido,
                 completa: false,
-                avisado: false,
+                avisado: vec![],
                 alfa: 0.0,
                 oculta: false,
                 _icono: icono,
@@ -603,6 +732,9 @@ impl Panel {
             let c = Caja { x0: self.pref.x as f32, y0: self.pref.y as f32, x1: self.pref.x as f32 + w, y1: self.pref.y as f32 + al };
             self.caja = Some(recolocar(c, self.pref.ancla, a, SEPARA * ppp));
             self.area = Some(a);
+            // De la 0.1, que enseñaba dos IA con dos límites cada una: el mismo aire que tenía.
+            let de_antes = (al / ppp - CABECERA - PIE - 2.0 * TITULO_IA - ENTRE) / 4.0;
+            self.pref.paso.get_or_insert(if nueva || al / ppp < BAJO { PASO.1 } else { de_antes.clamp(PASO.0, PASO.1) });
         }
         if let Some(g) = &self.gesto {
             let m = cursor();
@@ -620,6 +752,10 @@ impl Panel {
                 self.area = Some(a);
                 ctx.request_repaint();
             } else {
+                let alto = self.caja.map_or(0.0, |c| (c.y1 - c.y0) / ppp);
+                if g.lados.1 != 0 && alto >= BAJO && self.forma.1 > 0.0 {
+                    self.pref.paso = Some(((alto - CABECERA - PIE - self.forma.0) / self.forma.1).clamp(PASO.0, PASO.1));
+                }
                 self.gesto = None;
                 self.guardar();
             }
@@ -662,9 +798,10 @@ impl Panel {
             self.guardar();
         }
         let ver = self.pref.visible && !self.completa;
-        if ver != self.avisado {
-            self.avisado = ver;
-            self.lector.visible(ver);
+        let vistos = if ver { self.pref.a_la_vista() } else { vec![] };
+        if vistos != self.avisado {
+            self.lector.visibles(&vistos);
+            self.avisado = vistos;
         }
         let meta = if ver { 1.0 } else { 0.0 };
         if self.alfa != meta {
@@ -684,31 +821,24 @@ impl Panel {
         }
     }
 
-    fn elegir(&mut self, e: Elegido, ppp: f32) {
+    fn elegir(&mut self, e: Elegido, ctx: &Context) {
+        let ppp = ctx.pixels_per_point();
         match e {
             Elegido::Actualizar => return self.lector.actualizar(),
-            // Siempre queda uno.
-            Elegido::Claude => {
-                self.pref.claude = !self.pref.claude;
-                self.pref.chatgpt |= !self.pref.claude;
-            }
-            Elegido::ChatGpt => {
-                self.pref.chatgpt = !self.pref.chatgpt;
-                self.pref.claude |= !self.pref.chatgpt;
+            Elegido::Ajustes => return Ajustes::abrir(&mut self.ajustes, ctx),
+            Elegido::Servicio(c) => {
+                self.pref.alternar(c);
+                self.al_numero(ppp);
             }
             Elegido::Encima => {
                 self.pref.encima = !self.pref.encima;
                 self.puesta = None;
             }
             Elegido::Fijo => self.pref.fijo = !self.pref.fijo,
-            Elegido::Tamano(w, al) => {
-                if let (Some(c), Some(a)) = (self.caja, self.area) {
-                    // Crece desde el borde al que está pegado.
-                    let (w, al) = (w * ppp, al * ppp);
-                    let x0 = if self.pref.ancla.0 == 1 { c.x1 - w } else { c.x0 };
-                    let y0 = if self.pref.ancla.1 == 1 { c.y1 - al } else { c.y0 };
-                    self.caja = Some(recolocar(Caja { x0, y0, x1: x0 + w, y1: y0 + al }, self.pref.ancla, a, SEPARA * ppp));
-                }
+            Elegido::Compacto => self.medir(vec2(COMPACTO.0[self.pref.a_la_vista().len().clamp(1, 4) - 1], COMPACTO.1), ppp),
+            Elegido::Normal => {
+                self.pref.paso = Some(PASO.1);
+                self.medir(NORMAL, ppp);
             }
             Elegido::Arranque => {
                 let _ = sistema::arrancar_con_windows(!sistema::arranca_con_windows());
@@ -728,6 +858,41 @@ impl Panel {
         self.guardar();
     }
 
+    /// Cambia el tamaño creciendo desde el borde al que está pegado.
+    fn medir(&mut self, t: Vec2, ppp: f32) {
+        if let (Some(c), Some(a)) = (self.caja, self.area) {
+            let (w, al) = (t.x * ppp, t.y * ppp);
+            let x0 = if self.pref.ancla.0 == 1 { c.x1 - w } else { c.x0 };
+            let y0 = if self.pref.ancla.1 == 1 { c.y1 - al } else { c.y0 };
+            self.caja = Some(recolocar(Caja { x0, y0, x1: x0 + w, y1: y0 + al }, self.pref.ancla, a, SEPARA * ppp));
+        }
+    }
+
+    /// En pequeño, el ancho sigue al número de IA.
+    fn al_numero(&mut self, ppp: f32) {
+        if let Some(c) = self.caja.filter(|c| (c.y1 - c.y0) / ppp < BAJO && !self.pref.fijo) {
+            self.medir(vec2(COMPACTO.0[self.pref.a_la_vista().len().clamp(1, 4) - 1], (c.y1 - c.y0) / ppp), ppp);
+        }
+    }
+
+    /// En normal, el alto sigue a lo que se enseña: ni cortado ni con huecos.
+    fn al_contenido(&mut self, u: &Uso, ppp: f32) {
+        let (Some(c), Some(paso)) = (self.caja, self.pref.paso) else { return };
+        let (w, al) = ((c.x1 - c.x0) / ppp, (c.y1 - c.y0) / ppp);
+        let v: Vec<usize> = self.pref.a_la_vista().iter().map(|c| u.de(*c).limites.len()).collect();
+        let (fijo, filas) = reparto(&v, columnas(w - 36.0, v.len()));
+        self.forma = (fijo, filas);
+        if al < BAJO || self.gesto.is_some() {
+            return;
+        }
+        let hueco = self.area.map_or(MAX.y, |a| (a.y1 - a.y0) / ppp - 2.0 * SEPARA);
+        let nuevo = (CABECERA + PIE + fijo + filas * paso.min(paso_comodo(self.pref.ver_renueva))).clamp(BAJO + 2.0, MAX.y.min(hueco));
+        if (nuevo - al).abs() > 1.5 {
+            self.medir(vec2(w, nuevo), ppp);
+            self.guardar();
+        }
+    }
+
     fn abrir_menu(&mut self, ctx: &Context) {
         let o = |t: &str, e: Elegido| menu::orden(t, e);
         let m = |t: &str, si: bool, e: Elegido| if si { Nodo::Marcada(t.into(), e) } else { menu::orden(t, e) };
@@ -735,10 +900,10 @@ impl Panel {
         let nodos = vec![
             o("Actualizar ahora", Elegido::Actualizar),
             Nodo::Raya,
-            m("Claude", p.claude, Elegido::Claude),
-            m("ChatGPT", p.chatgpt, Elegido::ChatGpt),
+            Nodo::Grupo("IA que se muestran".into(), p.servicios.iter().map(|q| m(nombre(q.cual), q.ver, Elegido::Servicio(q.cual))).collect()),
+            Nodo::Grupo("Tamaño".into(), vec![o("Compacto", Elegido::Compacto), o("Normal", Elegido::Normal)]),
+            o("Ajustes…", Elegido::Ajustes),
             Nodo::Raya,
-            Nodo::Grupo("Tamaño".into(), vec![o("Compacto", Elegido::Tamano(COMPACTO.x, COMPACTO.y)), o("Normal", Elegido::Tamano(NORMAL.x, NORMAL.y))]),
             m("Siempre encima", p.encima, Elegido::Encima),
             m("Bloquear posición y tamaño", p.fijo, Elegido::Fijo),
             m("Abrir al iniciar Windows", sistema::arranca_con_windows(), Elegido::Arranque),
@@ -769,17 +934,52 @@ impl Panel {
         pulsado
     }
 
-    fn servicios(&self) -> Vec<Cual> {
-        [(Cual::Claude, self.pref.claude), (Cual::ChatGpt, self.pref.chatgpt)].into_iter().filter(|x| x.1).map(|x| x.0).collect()
+    /// El número que se enseña: lo gastado o lo que queda.
+    fn cifra(&self, usado: f32) -> f32 {
+        if self.pref.libre { 100.0 - usado } else { usado }
     }
 
     fn compacto(&mut self, ui: &mut egui::Ui, r: Rect, u: &Uso, t: i64) {
-        let v = self.servicios();
+        let v = self.pref.a_la_vista();
         let ancho = (r.width() - 32.0 - 22.0 * (v.len() - 1) as f32) / v.len() as f32;
-        for (i, c) in v.into_iter().enumerate() {
+        if ancho >= 120.0 || v.len() == 1 {
+            self.compacto_en_fila(ui, r, u, t, &v, ancho);
+        } else {
+            self.compacto_apretado(ui, r, u, t, &v);
+        }
+        if ui.rect_contains_pointer(r) && self.gesto.is_none() && self.boton(ui, "cerrar", Dibujo::Cerrar, pos2(r.right() - 11.0, r.top() + 11.0), 18.0, "Ocultar") {
+            self.elegir(Elegido::Alternar, ui.ctx());
+        }
+    }
+
+    /// Sin sitio para todas al lado: una línea por IA con su límite más gastado.
+    fn compacto_apretado(&self, ui: &egui::Ui, r: Rect, u: &Uso, t: i64, v: &[Cual]) {
+        let p = ui.painter();
+        let cols = (((r.width() - 32.0 + 18.0) / 116.0) as usize).clamp(1, v.len());
+        let filas = v.len().div_ceil(cols);
+        let ancho = (r.width() - 32.0 - 18.0 * (cols - 1) as f32) / cols as f32;
+        let paso = ((r.height() - 14.0) / filas as f32).min(26.0);
+        let arriba = r.center().y - paso * filas as f32 / 2.0;
+        for (i, c) in v.iter().copied().enumerate() {
+            let s = u.de(c);
+            let (x, y) = (r.left() + 16.0 + (i % cols) as f32 * (ancho + 18.0), arriba + ((i / cols) as f32 + 0.5) * paso);
+            let peor = s.limites.iter().map(|l| l.ahora(t)).reduce(f32::max);
+            let (texto, tono) = match peor {
+                Some(n) => (format!("{:.0} %", self.cifra(n)), tonos(c, n).1),
+                None => (s.tokens.filter(|_| c == Cual::OpenCode).map_or("—".into(), miles), TEXTO),
+            };
+            p.circle_filled(pos2(x + 4.0, y), 4.0, color(c));
+            let n = p.text(pos2(x + ancho, y), Align2::RIGHT_CENTER, texto, fuerte(12.5), tono);
+            let g = recortado(p, nombre(c), FontId::proportional(12.5), blanco(215), n.left() - x - 19.0);
+            p.galley(pos2(x + 13.0, y - g.size().y / 2.0), g, TEXTO);
+        }
+    }
+
+    fn compacto_en_fila(&self, ui: &egui::Ui, r: Rect, u: &Uso, t: i64, v: &[Cual], ancho: f32) {
+        let p = ui.painter();
+        for (i, c) in v.iter().copied().enumerate() {
             let s = u.de(c);
             let x = r.left() + 16.0 + i as f32 * (ancho + 22.0);
-            let p = ui.painter();
             if i > 0 {
                 p.line_segment([pos2(x - 11.0, r.top() + 14.0), pos2(x - 11.0, r.bottom() - 14.0)], Stroke::new(1.0f32, velo(28)));
             }
@@ -789,12 +989,19 @@ impl Panel {
             p.circle_filled(pos2(x + 4.0, y + 9.0), 4.0, color(c));
             p.text(pos2(x + 14.0, y + 9.0), Align2::LEFT_CENTER, nombre(c), fuerte(14.0), TEXTO);
             // El próximo en renovarse, si queda sitio.
-            if let Some(q) = filas.first().filter(|l| l.ahora(t) > 0.0 && ancho > 150.0).and_then(|l| l.renueva) {
-                p.text(pos2(x + ancho, y + 9.0), Align2::RIGHT_CENTER, cuanto(q - t), FontId::proportional(11.5), TENUE);
+            let falta = filas.first().filter(|l| l.ahora(t) > 0.0 && self.pref.ver_renueva).and_then(|l| l.renueva);
+            let lado = match (falta, c, s.tokens) {
+                (Some(q), ..) => Some(cuanto(q - t)),
+                (_, Cual::OpenCode, Some(n)) if self.pref.ver_tokens => Some(format!("{} tokens", miles(n))),
+                _ => None,
+            };
+            if let Some(q) = lado.filter(|_| ancho > 150.0) {
+                p.text(pos2(x + ancho, y + 9.0), Align2::RIGHT_CENTER, q, FontId::proportional(11.5), TENUE);
             }
             y += 22.0;
             if filas.is_empty() {
-                let g = recortado(p, que_pasa(c, s), FontId::proportional(11.5), TENUE, ancho);
+                let que = que_pasa(c, s);
+                let g = recortado(p, que.split(". ").next().unwrap_or(&que), FontId::proportional(11.5), TENUE, ancho);
                 p.galley(pos2(x, y), g, TENUE);
             }
             for l in filas {
@@ -802,111 +1009,113 @@ impl Panel {
                 let (cb, cn) = tonos(c, n);
                 let etiqueta = recortado(p, &l.corto, FontId::proportional(11.5), blanco(190), 34.0);
                 p.galley(pos2(x, y + 9.0 - etiqueta.size().y / 2.0), etiqueta, TEXTO);
-                p.text(pos2(x + ancho, y + 9.0), Align2::RIGHT_CENTER, format!("{n:.0} %"), fuerte(12.0), cn);
-                barra(p, Rect::from_min_max(pos2(x + 34.0, y + 6.5), pos2(x + ancho - 40.0, y + 11.5)), n, cb);
+                p.text(pos2(x + ancho, y + 9.0), Align2::RIGHT_CENTER, format!("{:.0} %", self.cifra(n)), fuerte(12.0), cn);
+                barra(p, Rect::from_min_max(pos2(x + 34.0, y + 6.5), pos2(x + ancho - 40.0, y + 11.5)), self.cifra(n), cb);
                 y += 18.0;
             }
-        }
-        if ui.rect_contains_pointer(r) && self.gesto.is_none() && self.boton(ui, "cerrar", Dibujo::Cerrar, pos2(r.right() - 11.0, r.top() + 11.0), 18.0, "Ocultar") {
-            self.elegir(Elegido::Alternar, 1.0);
         }
     }
 
     fn normal(&mut self, ui: &mut egui::Ui, r: Rect, u: &Uso, t: i64) {
         let m = 18.0;
-        let v = self.servicios();
+        let v = self.pref.a_la_vista();
         // ---- cabecera
         let y = r.top() + 25.0;
         let preguntando = v.iter().any(|c| u.de(*c).preguntando);
         let x = r.right() - m - 8.0;
         if self.boton(ui, "cerrar", Dibujo::Cerrar, pos2(x, y), 27.0, "Ocultar (vuelve desde la barra, el icono junto al reloj o Inicio)") {
-            self.elegir(Elegido::Alternar, 1.0);
+            self.elegir(Elegido::Alternar, ui.ctx());
         }
-        if self.boton(ui, "mas", Dibujo::Mas, pos2(x - 29.0, y), 27.0, "Más opciones") {
+        if self.boton(ui, "mas", Dibujo::Mas, pos2(x - 29.0, y), 27.0, "Elegir IA, ajustes y más") {
             self.abrir_menu(ui.ctx());
         }
         let giro = if preguntando { (ui.input(|i| i.time) * 4.0 % std::f64::consts::TAU) as f32 } else { -0.6 };
         if self.boton(ui, "girar", Dibujo::Girar(giro), pos2(x - 58.0, y), 27.0, "Actualizar ahora") && !preguntando {
-            self.elegir(Elegido::Actualizar, 1.0);
+            self.elegir(Elegido::Actualizar, ui.ctx());
         }
         ui.painter().text(pos2(r.left() + m, y), Align2::LEFT_CENTER, "Uso", fuerte(16.0), TEXTO);
 
-        // ---- servicios: uno bajo otro, o al lado si es más ancho que alto
-        let zona = Rect::from_min_max(pos2(r.left() + m, r.top() + 50.0), pos2(r.right() - m, r.bottom() - 12.0));
-        let al_lado = v.len() > 1 && r.width() >= 480.0;
-        let columnas = if al_lado { v.len() } else { 1 };
-        let ancho = (zona.width() - 32.0 * (columnas - 1) as f32) / columnas as f32;
-        const TITULO: f32 = 28.0;
-        let filas = |c: Cual| u.de(c).limites.len().max(1) as f32;
-        let total: f32 = if al_lado { v.iter().map(|c| filas(*c)).fold(1.0, f32::max) } else { v.iter().map(|c| filas(*c)).sum() };
-        let titulos = if al_lado { 1.0 } else { v.len() as f32 };
-        const ENTRE: f32 = 14.0;
-        let paso = ((zona.height() - titulos * TITULO - (titulos - 1.0) * ENTRE) / total).clamp(24.0, 58.0);
+        // ---- una bajo otra, o al lado las que quepan
+        let zona = Rect::from_min_max(pos2(r.left() + m, r.top() + CABECERA), pos2(r.right() - m, r.bottom() - PIE));
+        let cols = columnas(zona.width(), v.len());
+        let ancho = (zona.width() - HUECO * (cols - 1) as f32) / cols as f32;
+        let limites: Vec<usize> = v.iter().map(|c| u.de(*c).limites.len()).collect();
+        let (fijo, filas) = reparto(&limites, cols);
+        let paso = ((zona.height() - fijo) / filas.max(1.0)).clamp(PASO.0, paso_comodo(self.pref.ver_renueva));
+        let amplio = paso >= 48.0;
         let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
         let mut y = zona.top();
-        for (i, c) in v.iter().copied().enumerate() {
-            let s = u.de(c);
-            let x = if al_lado { zona.left() + i as f32 * (ancho + 32.0) } else { zona.left() };
-            if i > 0 && !al_lado {
-                p.line_segment([pos2(x, y - ENTRE / 2.0), pos2(x + ancho, y - ENTRE / 2.0)], Stroke::new(1.0f32, velo(24)));
+        for (g, grupo) in v.chunks(cols).enumerate() {
+            if g > 0 {
+                p.line_segment([pos2(zona.left(), y - ENTRE / 2.0), pos2(zona.right(), y - ENTRE / 2.0)], Stroke::new(1.0f32, velo(24)));
             }
-            // Nombre, plan y tokens de hoy.
-            let yt = y + 11.0;
-            p.circle_filled(pos2(x + 5.0, yt), 5.0, color(c));
-            let mut xn = p.text(pos2(x + 18.0, yt), Align2::LEFT_CENTER, nombre(c), fuerte(15.0), TEXTO).right();
-            if !s.plan.is_empty() {
-                xn = p.text(pos2(xn + 7.0, yt), Align2::LEFT_CENTER, mayuscula(&s.plan), FontId::proportional(12.0), TENUE).right();
+            for (i, c) in grupo.iter().copied().enumerate() {
+                self.una(ui, &p, pos2(zona.left() + i as f32 * (ancho + HUECO), y), ancho, c, u.de(c), t, paso, amplio);
             }
-            if let Some(n) = s.tokens {
-                let g = p.layout_no_wrap(format!("{} tokens hoy", miles(n)), FontId::proportional(12.0), blanco(190));
-                if x + ancho - g.size().x > xn + 8.0 {
-                    let q = Rect::from_min_size(pos2(x + ancho - g.size().x, yt - g.size().y / 2.0), g.size());
-                    p.galley(q.min, g, TEXTO);
-                    if self.gesto.is_none() {
-                        let de = match c {
-                            Cual::Claude => "Claude Code",
-                            Cual::ChatGpt => "Codex",
-                        };
-                        ui.interact(q, Id::new(("tokens", i)), Sense::hover())
-                            .on_hover_text(egui::RichText::new(format!("Gastados hoy con {de} en este PC.\nNo cuenta lo que se relee de la memoria caché.")).size(12.0));
-                    }
-                }
-            }
-            let mut yf = y + TITULO;
-            if s.limites.is_empty() {
-                let g = p.layout(que_pasa(c, s).into(), FontId::proportional(12.5), blanco(190), ancho);
-                p.galley(pos2(x, yf), g, TEXTO);
-            }
-            for l in &s.limites {
-                let n = l.ahora(t);
-                let (cb, cn) = tonos(c, n);
-                // Sin usar, la cuenta atrás aún no ha empezado.
-                let falta = l.renueva.filter(|q| *q > t && n > 0.0);
-                let amplio = paso >= 48.0;
-                p.text(pos2(x + ancho, yf + 8.0), Align2::RIGHT_CENTER, if n >= 100.0 { "Agotado".into() } else { format!("{n:.0} % usado") }, fuerte(13.0), cn);
-                let etiqueta = match falta {
-                    Some(q) if !amplio => format!("{} · {}", l.nombre, cuanto(q - t)),
-                    _ => l.nombre.clone(),
-                };
-                p.galley(pos2(x, yf - 1.0), recortado(&p, &etiqueta, FontId::proportional(13.0), blanco(215), ancho - 84.0), TEXTO);
-                barra(&p, Rect::from_min_size(pos2(x, yf + 18.5), vec2(ancho, if amplio { 6.0 } else { 4.0 })), n, cb);
-                if amplio {
-                    let q = falta.map_or("Sin usar todavía".into(), |q| format!("Se renueva en {} ({})", cuanto(q - t), a_las(q)));
-                    p.galley(pos2(x, yf + 28.0), recortado(&p, &q, FontId::proportional(11.5), TENUE, ancho), TEXTO);
-                }
-                yf += paso;
-            }
-            if !al_lado {
-                y = yf + ENTRE;
-            }
+            let mas = grupo.iter().map(|c| u.de(*c).limites.len()).max().unwrap_or(0);
+            y += TITULO_IA + ENTRE + if mas == 0 { SIN_LIMITES } else { mas as f32 * paso };
         }
         // ---- de cuándo es, si no es de ahora
-        let viejo = v.iter().map(|c| u.de(*c)).filter(|s| !s.limites.is_empty() && !s.preguntando).map(|s| t - s.visto).max().unwrap_or(0);
-        if viejo > 11 * 60 {
-            ui.painter().text(pos2(r.left() + m + 38.0, r.top() + 26.0), Align2::LEFT_CENTER, format!("hace {}", cuanto(viejo - 59)), FontId::proportional(12.0), AMBAR);
+        let viejo = v.iter().map(|c| (c, u.de(*c))).filter(|(_, s)| !s.limites.is_empty() && !s.preguntando).map(|(c, s)| (t - s.visto, c.cada()));
+        if let Some((hace, _)) = viejo.filter(|(hace, cada)| *hace > 2 * cada + 60).max() {
+            ui.painter().text(pos2(r.left() + m + 38.0, r.top() + 26.0), Align2::LEFT_CENTER, format!("hace {}", cuanto(hace - 59)), FontId::proportional(12.0), AMBAR);
         }
         if preguntando {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
+        }
+    }
+
+    /// Una IA: nombre, plan, tokens de hoy y sus límites.
+    #[allow(clippy::too_many_arguments)]
+    fn una(&self, ui: &egui::Ui, p: &Painter, q: Pos2, ancho: f32, c: Cual, s: &Servicio, t: i64, paso: f32, amplio: bool) {
+        let (x, y) = (q.x, q.y);
+        let yt = y + 11.0;
+        p.circle_filled(pos2(x + 5.0, yt), 5.0, color(c));
+        let mut xn = p.text(pos2(x + 18.0, yt), Align2::LEFT_CENTER, nombre(c), fuerte(15.0), TEXTO).right();
+        if !s.plan.is_empty() && self.pref.ver_plan {
+            xn = p.text(pos2(xn + 7.0, yt), Align2::LEFT_CENTER, mayuscula(&s.plan), FontId::proportional(12.0), TENUE).right();
+        }
+        // De Gemini solo se saben los de Gemini CLI: un cero no diría nada.
+        if let Some(n) = s.tokens.filter(|n| self.pref.ver_tokens && (*n > 0 || c != Cual::Gemini)) {
+            let g = p.layout_no_wrap(format!("{} tokens hoy", miles(n)), FontId::proportional(12.0), blanco(190));
+            if x + ancho - g.size().x > xn + 8.0 {
+                let q = Rect::from_min_size(pos2(x + ancho - g.size().x, yt - g.size().y / 2.0), g.size());
+                p.galley(q.min, g, TEXTO);
+                if self.gesto.is_none() {
+                    let de = match c {
+                        Cual::Claude => "Claude Code",
+                        Cual::ChatGpt => "Codex",
+                        Cual::Gemini => "Gemini CLI",
+                        Cual::OpenCode => "OpenCode",
+                    };
+                    ui.interact(q, Id::new(("tokens", nombre(c))), Sense::hover())
+                        .on_hover_text(egui::RichText::new(format!("Gastados hoy con {de} en este PC.\nNo cuenta lo que se relee de la memoria caché.")).size(12.0));
+                }
+            }
+        }
+        let mut yf = y + TITULO_IA;
+        if s.limites.is_empty() {
+            let g = p.layout(que_pasa(c, s), FontId::proportional(12.5), blanco(190), ancho);
+            p.galley(pos2(x, yf), g, TEXTO);
+        }
+        for l in &s.limites {
+            let n = l.ahora(t);
+            let (cb, cn) = tonos(c, n);
+            // Sin usar, la cuenta atrás aún no ha empezado.
+            let falta = l.renueva.filter(|q| *q > t && n > 0.0 && self.pref.ver_renueva);
+            let cifra = if n >= 100.0 { "Agotado".into() } else { format!("{:.0} % {}", self.cifra(n), if self.pref.libre { "libre" } else { "usado" }) };
+            p.text(pos2(x + ancho, yf + 8.0), Align2::RIGHT_CENTER, cifra, fuerte(13.0), cn);
+            let etiqueta = match falta {
+                Some(q) if !amplio => format!("{} · {}", l.nombre, cuanto(q - t)),
+                _ => l.nombre.clone(),
+            };
+            p.galley(pos2(x, yf - 1.0), recortado(p, &etiqueta, FontId::proportional(13.0), blanco(215), ancho - 84.0), TEXTO);
+            barra(p, Rect::from_min_size(pos2(x, yf + 18.5), vec2(ancho, if amplio { 6.0 } else { 4.0 })), self.cifra(n), cb);
+            if amplio {
+                let q = falta.map_or("Sin usar todavía".into(), |q| format!("Se renueva en {} ({})", cuanto(q - t), a_las(q)));
+                p.galley(pos2(x, yf + 28.0), recortado(p, &q, FontId::proportional(11.5), TENUE, ancho), TEXTO);
+            }
+            yf += paso;
         }
     }
 }
@@ -924,16 +1133,34 @@ impl eframe::App for Panel {
         if let Some(fin) = self.menu.as_mut().and_then(|m| m.elegida()) {
             self.menu = None;
             if let Some(e) = fin {
-                self.elegir(e, ppp);
+                self.elegir(e, ctx);
                 ctx.request_repaint();
             }
         }
         if self.menu_pedido.swap(false, Ordering::Relaxed) && self.menu.is_none() {
             self.abrir_menu(ctx);
         }
+        let u = self.lector.uso();
+        self.al_contenido(&u, ppp);
         self.colocar(ctx, ppp);
         self.aparecer(ctx);
-        let u = self.lector.uso();
+        if let Some(mut a) = self.ajustes.take() {
+            let antes = (self.pref.a_la_vista().len(), self.pref.encima);
+            let r = a.ventana(ctx, &mut self.pref, &u);
+            if r.cambio {
+                if antes.0 != self.pref.a_la_vista().len() {
+                    self.al_numero(ppp);
+                }
+                if antes.1 != self.pref.encima {
+                    self.puesta = None;
+                }
+                self.guardar();
+                ctx.request_repaint();
+            }
+            if !r.cerrar {
+                self.ajustes = Some(a);
+            }
+        }
         let t = uso::ahora();
 
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
@@ -987,7 +1214,7 @@ impl eframe::App for Panel {
             }
             let pintor = ui.painter().clone();
             self.fondo(&pintor, r);
-            if r.height() < 150.0 {
+            if r.height() < BAJO {
                 self.compacto(ui, r, &u, t);
             } else {
                 self.normal(ui, r, &u, t);
@@ -1008,6 +1235,37 @@ mod pruebas {
         assert_eq!((miles(950), miles(86_300), miles(1_240_000), miles(42_000_000)), ("950".into(), "86 mil".into(), "1,2 M".into(), "42 M".into()));
         assert_eq!(tonos(Cual::Claude, 80.0), (NARANJA, AMBAR));
         assert_eq!(tonos(Cual::ChatGpt, 95.0), (ROJO, ROJO));
+    }
+
+    #[test]
+    fn que_ia_se_muestran() {
+        // De la 0.1, con ChatGPT quitado: se respeta, y Gemini entra porque está instalado.
+        let mut p: Preferencias = serde_json::from_str(r#"{"activo":true,"claude":true,"chatgpt":false}"#).unwrap();
+        p.completar(|_| true);
+        assert_eq!(p.a_la_vista(), [Cual::Claude, Cual::Gemini]);
+        assert_eq!(p.servicios.len(), 4);
+        // Lo elegido y su orden se conservan.
+        p.servicios.reverse();
+        let mut q: Preferencias = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        q.completar(|_| true);
+        assert_eq!((&q.servicios, q.a_la_vista()), (&p.servicios, vec![Cual::Gemini, Cual::Claude]));
+        // Siempre queda una.
+        q.alternar(Cual::Gemini);
+        q.alternar(Cual::Claude);
+        assert_eq!(q.a_la_vista(), [Cual::Claude]);
+        // Sin nada instalado, las dos de siempre explican qué hace falta.
+        let mut n = Preferencias::default();
+        n.completar(|_| false);
+        assert_eq!(n.a_la_vista(), [Cual::Claude, Cual::ChatGpt]);
+    }
+
+    #[test]
+    fn se_reparte_el_sitio() {
+        assert_eq!((columnas(284.0, 4), columnas(444.0, 2), columnas(444.0, 4), columnas(864.0, 3)), (1, 2, 2, 3));
+        assert_eq!(reparto(&[2, 2], 1), (2.0 * TITULO_IA + ENTRE, 4.0));
+        assert_eq!(reparto(&[2, 2, 1, 0], 2), (2.0 * TITULO_IA + ENTRE, 3.0));
+        assert_eq!(reparto(&[0], 1), (TITULO_IA + SIN_LIMITES, 0.0));
+        assert_eq!(dolares(0.42), "0,42 $");
     }
 
     const A: Caja = Caja { x0: 84.0, y0: 0.0, x1: 1920.0, y1: 1080.0 };

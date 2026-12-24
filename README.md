@@ -1,10 +1,11 @@
 # VorzTokens
 
-Un panel flotante para Windows con tus límites de uso de Claude y ChatGPT.
+Un panel flotante para Windows con tus límites de uso de Claude, ChatGPT, Gemini y OpenCode. Tú eliges cuáles se ven y en qué orden.
 
-- Cuánto llevas gastado del límite de 5 horas y del semanal, y cuándo se renuevan.
+- Cuánto llevas gastado (o cuánto te queda) de cada límite, y cuándo se renueva.
 - Los tokens que has gastado hoy en este PC.
 - Se arrastra, se agranda desde los bordes y se queda pegado a los de la pantalla. En pequeño, cabe en una línea.
+- **Ajustes** para elegir las IA, ordenarlas arrastrando y decidir qué datos se enseñan: clic derecho → **Ajustes…**
 - Se esconde con algo a pantalla completa. Tiene un icono junto al reloj para mostrarlo o esconderlo.
 
 ## Qué necesita
@@ -13,6 +14,10 @@ Un panel flotante para Windows con tus límites de uso de Claude y ChatGPT.
 |---|---|---|
 | Claude | [Claude Code](https://code.claude.com) | Los del plan, que comparten el chat y Claude Code |
 | ChatGPT | La app de ChatGPT con Codex, o Codex | Los de Codex. Los mensajes del chat no: OpenAI no los publica |
+| Gemini | [Antigravity CLI](https://antigravity.google) (`agy`), 1.1.11 o posterior | Los del plan de Google en Antigravity. Los del chat de Gemini no |
+| OpenCode | [OpenCode](https://opencode.ai) | No tiene límite propio: enseña los tokens y el gasto de hoy |
+
+Con una basta. La primera vez salen las que encuentre en el PC; OpenCode se añade desde los ajustes.
 
 ## Instalar
 
@@ -37,8 +42,8 @@ cargo build --release
 ## Privacidad
 
 No lee ni guarda claves o contraseñas, y no envía nada por su cuenta. Los límites se los pregunta a los programas
-oficiales (`claude -p /usage` y `codex app-server`) cada 5 minutos, solo mientras el panel está a la vista, y eso no
-gasta uso. Los tokens los suma de los registros que esos programas guardan en el PC; no cuenta lo que se relee de la
+oficiales (`claude -p /usage`, `codex app-server`, `agy -p /usage` y `opencode stats`) cada 5 minutos, o cada 15 los de
+Gemini y OpenCode. Solo pregunta por las IA que estén a la vista, y eso no gasta uso. Los tokens los suma de los registros que esos programas guardan en el PC; no cuenta lo que se relee de la
 memoria caché.
 
 ## Manejarlo desde otro programa
@@ -57,4 +62,4 @@ La [Barra Personalizador](https://github.com/jArt352/barra-personalizador) lo us
 
 ## Licencia
 
-MIT. Proyecto independiente: no está afiliado a Anthropic ni a OpenAI, ni respaldado por ellas.
+MIT. Proyecto independiente: no está afiliado a Anthropic ni a OpenAI, Google u OpenCode, ni respaldado por ellas.
