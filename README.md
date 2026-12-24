@@ -8,6 +8,23 @@ Un panel flotante para Windows con tus límites de uso de Claude, ChatGPT, Gemin
 - **Ajustes** para elegir las IA, ordenarlas arrastrando y decidir qué datos se enseñan: clic derecho → **Ajustes…**
 - Se esconde con algo a pantalla completa. Tiene un icono junto al reloj para mostrarlo o esconderlo.
 
+<table>
+<tr>
+<td align="center"><img src="docs/img/panel.png" alt="Panel con los límites de Claude, ChatGPT y Gemini, y los tokens de OpenCode" width="340"></td>
+<td align="center"><img src="docs/img/ajustes.png" alt="Ventana de ajustes: qué IA se muestran, qué datos y cómo se porta el panel" width="400"></td>
+</tr>
+<tr>
+<td align="center">El panel</td>
+<td align="center">Los ajustes</td>
+</tr>
+</table>
+
+En pequeño:
+
+<img src="docs/img/compacto.png" alt="Panel en formato compacto, con las cuatro IA en una fila" width="760">
+
+Las capturas llevan datos inventados.
+
 ## Qué necesita
 
 | Servicio | Programa, con la sesión iniciada | Qué límites enseña |
