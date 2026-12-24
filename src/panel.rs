@@ -2,6 +2,7 @@
 //! la pantalla. Según el tamaño, cambia de formato.
 
 use crate::ajustes::Ajustes;
+use crate::dormido::{self, Sigue};
 use crate::menu::{self, Nodo};
 use crate::nueva::Nueva;
 use crate::sistema::{self, Icono};
@@ -13,13 +14,13 @@ use eframe::egui::{
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-const TITULO: &str = "VorzTokens · Uso"; // distinto del de una carpeta con ese nombre
+pub const TITULO: &str = "VorzTokens · Uso"; // distinto del de una carpeta con ese nombre
 const AIRE: f32 = 12.0; // margen transparente alrededor, para la sombra
 const RADIO: u8 = 18;
 const SEPARA: f32 = 8.0; // distancia al borde cuando se ancla
@@ -192,7 +193,7 @@ fn visible() -> bool {
 }
 
 /// Lo enseña o lo esconde. Es la misma señal que usa la Barra.
-fn senal() -> Option<windows::Win32::Foundation::HANDLE> {
+pub fn senal() -> Option<windows::Win32::Foundation::HANDLE> {
     use windows::Win32::System::Threading::CreateEventW;
     unsafe { CreateEventW(None, false, false, &HSTRING::from("Local\\VorzTokensAlternar")).ok() }
 }
@@ -371,7 +372,7 @@ fn boton_pulsado() -> bool {
 }
 
 /// Un juego o un vídeo ocupa toda la pantalla: el panel no debe taparlo.
-fn pantalla_completa() -> bool {
+pub fn pantalla_completa() -> bool {
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
     unsafe {
         let h = GetForegroundWindow();
@@ -610,6 +611,9 @@ struct Panel {
     ajustes: Option<Ajustes>,
     nueva: Nueva,
     revisado: Instant,
+    entorno: Entorno,
+    /// Desde cuándo no se ve.
+    escondido: Instant,
     /// La barra o el icono han pedido enseñarlo o esconderlo.
     pedido: Arc<AtomicBool>,
     menu_pedido: Arc<AtomicBool>,
@@ -623,11 +627,55 @@ struct Panel {
     salir: bool,
 }
 
+/// Se ha cerrado la ventana para seguir esperando sin ella.
+static A_DORMIR: AtomicBool = AtomicBool::new(false);
+/// Escondido este rato, ya no merece la pena tener la ventana.
+const SUENO: Duration = Duration::from_secs(30);
+
+/// Al iniciar sesión: si estaba escondido, ni se llega a crear la ventana.
+pub fn iniciar() -> eframe::Result {
+    if cargar().visible {
+        return abrir_ventana(false, false);
+    }
+    dormir();
+    Ok(())
+}
+
+pub fn dormir() {
+    let p = cargar();
+    dormido::dormir(p.actualizar, move |alternar| {
+        let mut p = cargar();
+        if alternar {
+            p.visible = !p.visible;
+            guardar(&p);
+        }
+        match p.visible {
+            true if !pantalla_completa() => Sigue::Despierta("--despertar".into()),
+            // Volverá en cuanto acabe el juego o el vídeo.
+            true => Sigue::Durmiendo(Some(Duration::from_secs(1))),
+            false => Sigue::Durmiendo(None),
+        }
+    });
+}
+
+pub fn con_menu() -> String {
+    "--menu".into()
+}
+
+pub fn abrir_con_menu() -> eframe::Result {
+    abrir_como(false, false, true)
+}
+
 /// `ver`: se enseña aunque la última vez se dejara escondido.
 pub fn abrir_ventana(demo: bool, ver: bool) -> eframe::Result {
-    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
-    let unico = unsafe { windows::Win32::System::Threading::CreateMutexW(None, true, &HSTRING::from("Local\\VorzTokensUnico")) };
-    if ventana().is_some() || (unico.is_ok() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS) {
+    abrir_como(demo, ver, false)
+}
+
+fn abrir_como(demo: bool, ver: bool, menu: bool) -> eframe::Result {
+    if !dormido::turno(!demo) {
+        if ver && !demo {
+            sacar();
+        }
         return Ok(());
     }
     let mut pref = cargar();
@@ -654,7 +702,7 @@ pub fn abrir_ventana(demo: bool, ver: bool) -> eframe::Result {
             .with_resizable(false),
         ..Default::default()
     };
-    eframe::run_native(
+    let r = eframe::run_native(
         TITULO,
         opciones,
         Box::new(move |cc| {
@@ -674,7 +722,7 @@ pub fn abrir_ventana(demo: bool, ver: bool) -> eframe::Result {
                     }
                 });
             }
-            let menu_pedido = Arc::new(AtomicBool::new(false));
+            let menu_pedido = Arc::new(AtomicBool::new(menu));
             let icono = (!demo).then(|| {
                 let (p, m, c) = (pedido.clone(), menu_pedido.clone(), cc.egui_ctx.clone());
                 Icono::poner(move |derecho| {
@@ -682,7 +730,10 @@ pub fn abrir_ventana(demo: bool, ver: bool) -> eframe::Result {
                     c.request_repaint();
                 })
             });
-            let (c, c2) = (cc.egui_ctx.clone(), cc.egui_ctx.clone());
+            let (c, c2, c3) = (cc.egui_ctx.clone(), cc.egui_ctx.clone(), cc.egui_ctx.clone());
+            if let Some(i) = &icono {
+                i.novedades();
+            }
             Ok(Box::new(Panel {
                 nueva: Nueva::vigilar(pref.actualizar, demo, move || c2.request_repaint()),
                 lector: Lector::nuevo(move || c.request_repaint(), demo),
@@ -697,6 +748,8 @@ pub fn abrir_ventana(demo: bool, ver: bool) -> eframe::Result {
                 menu: None,
                 ajustes: None,
                 revisado: Instant::now(),
+                entorno: Entorno::vigilar(move || c3.request_repaint()),
+                escondido: Instant::now(),
                 pedido,
                 menu_pedido,
                 completa: false,
@@ -707,7 +760,34 @@ pub fn abrir_ventana(demo: bool, ver: bool) -> eframe::Result {
                 salir: false,
             }))
         }),
-    )
+    );
+    if A_DORMIR.load(Ordering::Relaxed) {
+        dormido::relevo("--dormido");
+    }
+    r
+}
+
+/// Mira aparte si se mueve la Barra o algo ocupa toda la pantalla, y solo entonces despierta al panel:
+/// redibujarlo por si acaso era casi todo lo que gastaba.
+struct Entorno(Arc<Mutex<(f32, f32)>>);
+
+impl Entorno {
+    fn vigilar(avisar: impl Fn() + Send + 'static) -> Self {
+        let centro = Arc::new(Mutex::new((0.0, 0.0)));
+        let c = Arc::downgrade(&centro);
+        std::thread::spawn(move || {
+            let mut antes = None;
+            while let Some((x, y)) = c.upgrade().map(|c| *c.lock().unwrap()) {
+                let a = Some((pantalla_completa(), area_en(x, y)));
+                if a != antes {
+                    antes = a;
+                    avisar();
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        });
+        Entorno(centro)
+    }
 }
 
 impl Panel {
@@ -765,11 +845,13 @@ impl Panel {
                 self.gesto = None;
                 self.guardar();
             }
-        } else if self.revisado.elapsed().as_millis() > 400 {
+        } else if self.revisado.elapsed().as_millis() > 100 {
             self.revisado = Instant::now();
             self.completa = pantalla_completa();
             if let Some(c) = self.caja {
-                let a = area_en((c.x0 + c.x1) / 2.0, (c.y0 + c.y1) / 2.0);
+                let centro = ((c.x0 + c.x1) / 2.0, (c.y0 + c.y1) / 2.0);
+                *self.entorno.0.lock().unwrap() = centro;
+                let a = area_en(centro.0, centro.1);
                 if self.area != Some(a) {
                     self.area = Some(a);
                     self.caja = Some(recolocar(c, self.pref.ancla, a, SEPARA * ppp));
@@ -1076,7 +1158,7 @@ impl Panel {
             ui.painter().text(pos2(r.left() + m + 38.0, r.top() + 26.0), Align2::LEFT_CENTER, format!("hace {}", cuanto(hace - 59)), FontId::proportional(12.0), AMBAR);
         }
         if preguntando {
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
+            ui.ctx().request_repaint_after(Duration::from_millis(66));
         }
     }
 
@@ -1239,8 +1321,15 @@ impl eframe::App for Panel {
                 self.normal(ui, r, &u, t);
             }
         });
-        // Quieto casi siempre: solo mira si se mueve la barra o hay algo a pantalla completa.
-        ctx.request_repaint_after(Duration::from_millis(500));
+        if !self.oculta || self.menu.is_some() || self.ajustes.is_some() || self.demo {
+            self.escondido = Instant::now();
+        } else if self.escondido.elapsed() > SUENO && !self.salir {
+            A_DORMIR.store(true, Ordering::Relaxed);
+            self.salir = true;
+            ctx.request_repaint();
+        }
+        // Quieto casi siempre: lo despiertan los datos, el ratón y el entorno. Los «se renueva en» van por minutos.
+        ctx.request_repaint_after(Duration::from_secs(if self.oculta { 5 } else { 20 }));
     }
 }
 

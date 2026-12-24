@@ -5,6 +5,7 @@
 //! los argumentos de `main` y con lo que publica en `ajustes.json`; está explicado en el README.
 
 mod ajustes;
+mod dormido;
 mod menu;
 mod nueva;
 mod panel;
@@ -80,9 +81,13 @@ fn main() -> eframe::Result {
         // Al iniciar sesión, o si se cerró por un error: solo si está activado, y sin forzar.
         "--inicio" => {
             if panel::activo() {
-                return panel::abrir_ventana(false, false);
+                return panel::iniciar();
             }
         }
+        // Se pasan el relevo entre ellas: con ventana, o esperando sin ella.
+        "--despertar" => return panel::abrir_ventana(false, false),
+        "--menu" => return panel::abrir_con_menu(),
+        "--dormido" => panel::dormir(),
         "--desactivar" => panel::desactivar(),
         "--cerrar" => panel::cerrar(),
         "--demo" => return panel::abrir_ventana(true, true),

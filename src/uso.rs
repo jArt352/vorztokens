@@ -707,7 +707,8 @@ fn esperar(rx: &Receiver<Aviso>, visible: &mut bool, espera: Duration) -> Option
 
 fn limites(c: Cual, uso: Arc<Mutex<Uso>>, rx: Receiver<Aviso>, avisar: impl Fn()) {
     let mut visible = false;
-    let mut ultima = 0;
+    // El panel se cierra cuando está escondido: al volver, lo de hace un momento sigue valiendo.
+    let mut ultima = Some(uso.lock().unwrap().de_mut(c)).filter(|s| s.fallo == Fallo::Ninguno && !s.limites.is_empty()).map_or(0, |s| s.visto);
     let mut seguidos = 0;
     loop {
         // Si no responde se insiste antes, pero cada vez menos.
