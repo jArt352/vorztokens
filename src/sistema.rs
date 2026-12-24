@@ -122,6 +122,8 @@ pub fn instalar() -> Result<(), String> {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(150));
+            // La barra puede haberlo reabierto mientras tanto.
+            panel::cerrar();
         }
         r.map_err(|e| format!("copiar: {e}"))?;
     }

@@ -1,6 +1,6 @@
 [package]
 name = "vorztokens"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Panel flotante para Windows con tus límites de uso de Claude y ChatGPT."
 license = "MIT"
