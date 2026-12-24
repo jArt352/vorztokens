@@ -3,6 +3,7 @@
 
 use crate::ajustes::Ajustes;
 use crate::menu::{self, Nodo};
+use crate::nueva::Nueva;
 use crate::sistema::{self, Icono};
 use crate::uso::{self, Cual, Fallo, Lector, Limite, Servicio, Uso};
 use crate::{blanco, datos, estilo_de_sistema, hwnd, poner_estilo, velo, TENUE, TEXTO};
@@ -85,6 +86,8 @@ pub struct Preferencias {
     pub ver_plan: bool,
     /// Se enseña lo que queda en vez de lo gastado.
     pub libre: bool,
+    /// El programa se pone al día solo.
+    pub actualizar: bool,
     /// De la 0.1, que solo tenía estos dos.
     #[serde(skip_serializing_if = "Option::is_none")]
     claude: Option<bool>,
@@ -111,6 +114,7 @@ impl Default for Preferencias {
             ver_renueva: true,
             ver_plan: true,
             libre: false,
+            actualizar: true,
             claude: None,
             chatgpt: None,
         }
@@ -604,6 +608,7 @@ struct Panel {
     forma: (f32, f32),
     menu: Option<menu::Abierto>,
     ajustes: Option<Ajustes>,
+    nueva: Nueva,
     revisado: Instant,
     /// La barra o el icono han pedido enseñarlo o esconderlo.
     pedido: Arc<AtomicBool>,
@@ -677,8 +682,9 @@ pub fn abrir_ventana(demo: bool, ver: bool) -> eframe::Result {
                     c.request_repaint();
                 })
             });
-            let c = cc.egui_ctx.clone();
+            let (c, c2) = (cc.egui_ctx.clone(), cc.egui_ctx.clone());
             Ok(Box::new(Panel {
+                nueva: Nueva::vigilar(pref.actualizar, demo, move || c2.request_repaint()),
                 lector: Lector::nuevo(move || c.request_repaint(), demo),
                 pref,
                 demo,
@@ -891,6 +897,13 @@ impl Panel {
             self.medir(vec2(w, nuevo), ppp);
             self.guardar();
         }
+    }
+
+    /// Nadie lo está tocando, así que se puede cerrar un momento para actualizarse.
+    fn sin_usar(&self) -> bool {
+        let m = cursor();
+        let encima = self.pref.visible && self.caja.is_some_and(|c| m.0 >= c.x0 && m.0 <= c.x1 && m.1 >= c.y0 && m.1 <= c.y1);
+        !encima && !self.completa && self.gesto.is_none() && self.menu.is_none() && self.ajustes.is_none()
     }
 
     fn abrir_menu(&mut self, ctx: &Context) {
@@ -1162,6 +1175,10 @@ impl eframe::App for Panel {
             if !r.cerrar {
                 self.ajustes = Some(a);
             }
+        }
+        self.nueva.permitir(self.pref.actualizar);
+        if self.nueva.hay() && self.sin_usar() {
+            self.nueva.poner();
         }
         let t = uso::ahora();
 

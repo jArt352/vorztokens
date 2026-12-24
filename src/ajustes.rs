@@ -11,7 +11,7 @@ use eframe::egui::{
 
 const TITULO: &str = "Ajustes de VorzTokens";
 const ANCHO: f32 = 420.0;
-const ALTO: f32 = 678.0;
+const ALTO: f32 = 716.0;
 const MARGEN: f32 = 20.0;
 const FILA_IA: f32 = 52.0;
 const FILA: f32 = 38.0;
@@ -105,17 +105,18 @@ impl Ajustes {
         r.cambio |= gastado_o_libre(ui, fila(z, 3), &mut pref.libre);
 
         seccion(ui, "Panel", None);
-        let z = tarjeta(ui, 3.0 * FILA);
+        let z = tarjeta(ui, 4.0 * FILA);
         r.cambio |= opcion(ui, z, 0, "Siempre encima de las demás ventanas", &mut pref.encima);
         r.cambio |= opcion(ui, z, 1, "Bloquear posición y tamaño", &mut pref.fijo);
         let mut arranca = sistema::arranca_con_windows();
         if opcion(ui, z, 2, "Abrir al iniciar Windows", &mut arranca) {
             let _ = sistema::arrancar_con_windows(arranca);
         }
+        r.cambio |= opcion(ui, z, 3, "Actualizar el programa solo", &mut pref.actualizar);
         ui.add_space(12.0);
         let (q, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
         let g = ui.painter().layout(
-            "Los datos los da el programa oficial de cada IA, con tu sesión. Consultarlos no gasta uso.".into(),
+            concat!("Versión ", env!("CARGO_PKG_VERSION"), ". Los datos los da el programa oficial de cada IA, con tu sesión. Consultarlos no gasta uso.").into(),
             FontId::proportional(12.0),
             TENUE,
             q.width() - 2.0 * MARGEN,

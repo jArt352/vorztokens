@@ -1,11 +1,14 @@
-**VorzTokens** ahora también enseña **Gemini** y **OpenCode**, y tú eliges qué se ve.
+**VorzTokens** ahora **se actualiza solo**: mira si hay una versión nueva, comprueba el archivo y la instala cuando no lo estás usando. Se apaga en **Ajustes → Actualizar el programa solo**.
 
+Desde la 0.2.1 o anterior hay que instalar esta a mano una vez. Las siguientes llegan solas.
+
+De las versiones 0.2:
+
+- Enseña **Gemini** y **OpenCode**, y tú eliges qué se ve.
 - Ventana de **Ajustes** (clic derecho): qué IA salen, en qué orden y con qué datos.
 - El porcentaje puede ser lo usado o lo que queda.
 - El panel crece y encoge solo según lo que enseñe.
 - Gemini se consulta con Antigravity CLI. OpenCode no tiene límite propio: enseña los tokens y el gasto de hoy.
-
-La 0.2.1 corrige el formato compacto: el nombre de OpenCode se montaba con sus tokens.
 
 Para instalarlo o actualizarlo (tus ajustes se conservan):
 

@@ -6,6 +6,7 @@
 
 mod ajustes;
 mod menu;
+mod nueva;
 mod panel;
 mod sistema;
 mod uso;
@@ -88,6 +89,7 @@ fn main() -> eframe::Result {
         "--instalar" => {
             if let Err(e) = sistema::instalar() {
                 let _ = std::fs::write(datos().join("error.txt"), e);
+                sistema::reabrir();
                 std::process::exit(1);
             }
         }
