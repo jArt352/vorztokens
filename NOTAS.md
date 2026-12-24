@@ -5,6 +5,8 @@
 - El panel crece y encoge solo según lo que enseñe.
 - Gemini se consulta con Antigravity CLI. OpenCode no tiene límite propio: enseña los tokens y el gasto de hoy.
 
+La 0.2.1 corrige el formato compacto: el nombre de OpenCode se montaba con sus tokens.
+
 Para instalarlo o actualizarlo (tus ajustes se conservan):
 
 1. Descarga **VorzTokens.exe** (abajo, en *Assets*) y ábrelo.

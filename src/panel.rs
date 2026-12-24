@@ -987,16 +987,18 @@ impl Panel {
             let alto = 22.0 + 18.0 * filas.len().max(1) as f32;
             let mut y = r.center().y - alto / 2.0;
             p.circle_filled(pos2(x + 4.0, y + 9.0), 4.0, color(c));
-            p.text(pos2(x + 14.0, y + 9.0), Align2::LEFT_CENTER, nombre(c), fuerte(14.0), TEXTO);
+            let hasta = p.text(pos2(x + 14.0, y + 9.0), Align2::LEFT_CENTER, nombre(c), fuerte(14.0), TEXTO).right();
             // El próximo en renovarse, si queda sitio.
             let falta = filas.first().filter(|l| l.ahora(t) > 0.0 && self.pref.ver_renueva).and_then(|l| l.renueva);
             let lado = match (falta, c, s.tokens) {
-                (Some(q), ..) => Some(cuanto(q - t)),
-                (_, Cual::OpenCode, Some(n)) if self.pref.ver_tokens => Some(format!("{} tokens", miles(n))),
-                _ => None,
+                (Some(q), ..) => vec![cuanto(q - t)],
+                (_, Cual::OpenCode, Some(n)) if self.pref.ver_tokens => vec![format!("{} tokens", miles(n)), miles(n)],
+                _ => vec![],
             };
-            if let Some(q) = lado.filter(|_| ancho > 150.0) {
-                p.text(pos2(x + ancho, y + 9.0), Align2::RIGHT_CENTER, q, FontId::proportional(11.5), TENUE);
+            // El primero que quepa sin tocar el nombre.
+            let lado = lado.into_iter().map(|q| p.layout_no_wrap(q, FontId::proportional(11.5), TENUE)).find(|g| x + ancho - g.size().x > hasta + 8.0);
+            if let Some(g) = lado {
+                p.galley(pos2(x + ancho - g.size().x, y + 9.0 - g.size().y / 2.0), g, TENUE);
             }
             y += 22.0;
             if filas.is_empty() {
