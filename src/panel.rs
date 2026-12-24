@@ -520,8 +520,8 @@ fn poner_letras(ctx: &Context) {
     let mut f = egui::FontDefinitions::default();
     let reserva = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let mut cargar = |nombre: &str, archivo: &str| {
-        let Ok(b) = std::fs::read(format!(r"C:\Windows\Fonts\{archivo}")) else { return false };
-        f.font_data.insert(nombre.into(), Arc::new(egui::FontData::from_owned(b)));
+        let Some(b) = eframe::fuente(std::path::Path::new(&format!(r"C:\Windows\Fonts\{archivo}"))) else { return false };
+        f.font_data.insert(nombre.into(), Arc::new(b));
         true
     };
     let (mut normal, mut negrita) = (vec![], vec![]);

@@ -1,6 +1,7 @@
 Novedades de **VorzTokens**:
 
-- **Escondido no ocupa casi nada:** pasa de unos 95 MB de memoria a unos 3, y no usa el procesador. Vuelve en menos de medio segundo.
+- **Ocupa mucha menos memoria:** a la vista, de unos 92 MB a unos 6. Ahora se dibuja solo, sin cargar el controlador de la gráfica, y se ve igual.
+- **Escondido no ocupa casi nada:** se queda en unos 3 MB y no usa el procesador. Vuelve en menos de medio segundo.
 - **A la vista** solo se redibuja cuando cambia algún dato.
 - **Te cuenta lo nuevo:** al actualizarse, un aviso de Windows dice qué ha cambiado.
 
