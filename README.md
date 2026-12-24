@@ -7,6 +7,7 @@ Un panel flotante para Windows con tus límites de uso de Claude, ChatGPT, Gemin
 - Se arrastra, se agranda desde los bordes y se queda pegado a los de la pantalla. En pequeño, cabe en una línea.
 - **Ajustes** para elegir las IA, ordenarlas arrastrando y decidir qué datos se enseñan: clic derecho → **Ajustes…**
 - Se esconde con algo a pantalla completa. Tiene un icono junto al reloj para mostrarlo o esconderlo.
+- Toma el color de tu fondo de pantalla, el mismo que la [Barra](https://github.com/jArt352/barra-personalizador) y [VorzLetras](https://github.com/jArt352/vorzletras). Se apaga en **Ajustes**.
 - Ligero: unos 6 MB de memoria a la vista y unos 3 escondido.
 - Se actualiza solo cuando sale una versión nueva y te cuenta lo que trae. Se puede apagar en **Ajustes**.
 

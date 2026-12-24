@@ -7,7 +7,7 @@ use crate::menu::{self, Nodo};
 use crate::nueva::Nueva;
 use crate::sistema::{self, Icono};
 use crate::uso::{self, Cual, Fallo, Lector, Limite, Servicio, Uso};
-use crate::{blanco, datos, estilo_de_sistema, hwnd, poner_estilo, velo, TENUE, TEXTO};
+use crate::{blanco, datos, estilo_de_sistema, hwnd, poner_estilo, seguir_fondo, tono, velo, CRISTAL, TENUE, TEXTO};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, Context, CornerRadius, CursorIcon, FontFamily, FontId, Galley, Id, Painter, Pos2, Rect, Sense,
     Shape, Stroke, StrokeKind, Vec2,
@@ -707,6 +707,7 @@ fn abrir_como(demo: bool, ver: bool, menu: bool) -> eframe::Result {
         opciones,
         Box::new(move |cc| {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
+            seguir_fondo(&cc.egui_ctx);
             poner_estilo(&cc.egui_ctx);
             poner_letras(&cc.egui_ctx);
             cc.egui_ctx.style_mut(|s| s.interaction.selectable_labels = false);
@@ -1012,7 +1013,7 @@ impl Panel {
     fn fondo(&self, p: &Painter, r: Rect) {
         let rad = CornerRadius::same(RADIO);
         p.add(egui::Shadow { offset: [0, 3], blur: 14, spread: 0, color: Color32::from_black_alpha(120) }.as_shape(r, rad));
-        p.rect_filled(r, rad, Color32::from_rgb(20, 22, 28));
+        p.rect_filled(r, rad, tono::oscuro(CRISTAL));
         p.rect_stroke(r, rad, Stroke::new(1.0f32, velo(44)), StrokeKind::Inside);
     }
 

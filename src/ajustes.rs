@@ -3,7 +3,7 @@
 
 use crate::panel::{self, color, fuerte, nombre, recortado, Preferencias, AMBAR};
 use crate::uso::{Cual, Fallo, Uso, TODOS};
-use crate::{blanco, sistema, velo, CRISTAL, TENUE, TEXTO};
+use crate::{blanco, sistema, tono, velo, CRISTAL, TENUE, TEXTO};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, Context, CornerRadius, CursorIcon, FontId, Id, Rect, Sense, Stroke, Ui, ViewportBuilder, ViewportClass,
     ViewportCommand, ViewportId, WidgetInfo, WidgetType,
@@ -11,11 +11,10 @@ use eframe::egui::{
 
 const TITULO: &str = "Ajustes de VorzTokens";
 const ANCHO: f32 = 420.0;
-const ALTO: f32 = 716.0;
+const ALTO: f32 = 716.0 + FILA;
 const MARGEN: f32 = 20.0;
 const FILA_IA: f32 = 52.0;
 const FILA: f32 = 38.0;
-const ACENTO: Color32 = Color32::from_rgb(104, 152, 246);
 
 #[derive(Default)]
 pub struct Cambios {
@@ -81,7 +80,7 @@ impl Ajustes {
                 sistema::delante(TITULO);
                 ctx.request_repaint();
             }
-            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(CRISTAL)).show(ctx, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(tono::oscuro(CRISTAL))).show(ctx, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     self.contenido(ui, pref, u, &mut r);
@@ -105,14 +104,18 @@ impl Ajustes {
         r.cambio |= gastado_o_libre(ui, fila(z, 3), &mut pref.libre);
 
         seccion(ui, "Panel", None);
-        let z = tarjeta(ui, 4.0 * FILA);
+        let z = tarjeta(ui, 5.0 * FILA);
         r.cambio |= opcion(ui, z, 0, "Siempre encima de las demás ventanas", &mut pref.encima);
         r.cambio |= opcion(ui, z, 1, "Bloquear posición y tamaño", &mut pref.fijo);
         let mut arranca = sistema::arranca_con_windows();
         if opcion(ui, z, 2, "Abrir al iniciar Windows", &mut arranca) {
             let _ = sistema::arrancar_con_windows(arranca);
         }
-        r.cambio |= opcion(ui, z, 3, "Actualizar el programa solo", &mut pref.actualizar);
+        let mut colores = tono::activo();
+        if opcion(ui, z, 3, "Colores del fondo de pantalla", &mut colores) {
+            tono::poner(colores);
+        }
+        r.cambio |= opcion(ui, z, 4, "Actualizar el programa solo", &mut pref.actualizar);
         ui.add_space(12.0);
         let (q, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
         let g = ui.painter().layout(
@@ -278,7 +281,8 @@ fn interruptor(ui: &Ui, c: egui::Pos2, t: &str, v: &mut bool, se_puede: bool) ->
     let k = ui.ctx().animate_bool_with_time(resp.id, ahora, 0.12);
     let p = ui.painter();
     let mezcla = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * k) as u8;
-    let fondo = Color32::from_rgb(mezcla(70, ACENTO.r()), mezcla(75, ACENTO.g()), mezcla(88, ACENTO.b()));
+    let a = tono::acento_hondo();
+    let fondo = Color32::from_rgb(mezcla(70, a.r()), mezcla(75, a.g()), mezcla(88, a.b()));
     let tenue = if se_puede { 1.0 } else { 0.5 };
     p.rect_filled(q, CornerRadius::same(10), fondo.gamma_multiply(tenue));
     p.circle_filled(pos2(q.left() + 10.5 + 17.0 * k, c.y), 7.5, Color32::WHITE.gamma_multiply(tenue));
@@ -310,7 +314,7 @@ fn gastado_o_libre(ui: &mut Ui, f: Rect, libre: &mut bool) -> bool {
         let si = *libre == (i == 1);
         resp.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, si, t));
         if si {
-            ui.painter().rect_filled(q.shrink(2.0), CornerRadius::same(7), ACENTO);
+            ui.painter().rect_filled(q.shrink(2.0), CornerRadius::same(7), tono::acento_hondo());
         }
         ui.painter().text(q.center(), Align2::CENTER_CENTER, t, FontId::proportional(12.5), if si { Color32::WHITE } else { blanco(190) });
     }

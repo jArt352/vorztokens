@@ -1,9 +1,7 @@
 Novedades de **VorzTokens**:
 
-- **Ocupa mucha menos memoria:** a la vista, de unos 92 MB a unos 6. Ahora se dibuja solo, sin cargar el controlador de la gráfica, y se ve igual.
-- **Escondido no ocupa casi nada:** se queda en unos 3 MB y no usa el procesador. Vuelve en menos de medio segundo.
-- **A la vista** solo se redibuja cuando cambia algún dato.
-- **Te cuenta lo nuevo:** al actualizarse, un aviso de Windows dice qué ha cambiado.
+- **Los colores de tu fondo de pantalla:** el panel y los ajustes toman su color, y cambian solos si cambias de fondo. La Barra Personalizador y VorzLetras usan el mismo. Cada IA conserva el suyo.
+- Se apaga en **Ajustes → Colores del fondo de pantalla**, para los tres programas a la vez.
 
 Desde la 0.3.0 llega sola. Desde una anterior hay que instalar esta a mano una vez.
 
